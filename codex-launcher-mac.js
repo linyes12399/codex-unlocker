@@ -28,7 +28,7 @@ const MIRROR_APP = path.join(MIRROR_ROOT, 'Codex.app');
 const STAGING_ROOT = path.join(MIRROR_ROOT, '.staging');
 const STAGING_APP = path.join(STAGING_ROOT, 'Codex.app');
 const STATE_FILE = path.join(MIRROR_ROOT, 'launcher-state.json');
-const PATCH_SET_VERSION = 'mac-v1'; // 补丁集版本：变更会强制重建
+const PATCH_SET_VERSION = 'mac-v2'; // 补丁集版本：变更会强制重建（mac-v2 = 适配 26.1029 分块布局 + 26.1013 API Key 速度档修复）
 const RES_LINK = (process.env.CODEX_ELECTRON_RESOURCES_PATH || '').trim();
 const CODEX_CONFIG = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'config.toml');
 const ULTRAFAST_TIER = { id: 'ultrafast', name: 'Ultrafast', description: '2x speed, increased usage' };
@@ -631,23 +631,33 @@ function rebuild(app, { dryRun = false } = {}) {
   const role = loc.role;
   let stagedTmp = null;
   try {
-    for (const [k, e] of Object.entries(role)) {
-      if (!e) {
-        const missing = Object.entries(core.BUNDLE_MARKERS).filter(([n]) => !role[n]).map(([n, m]) => `${n}(${m})`).join(', ');
-        throw new Error('无法定位 bundle: ' + missing + '（Codex 可能大版本更新了，需要更新补丁集）');
+    // 分块布局（Codex 26.1029 起）：补丁锚点分散在 webview/assets/async 的上百个分块里，role 是"含锚点的文件"的集合；
+    // 平铺布局（26.1013 及以前）仍是 initial/shared/primary 三个角色
+    const chunked = core.isChunkedRole(role);
+    if (chunked) {
+      log('分块布局：定位到 ' + Object.keys(role).length + ' 个含补丁锚点的文件');
+    } else {
+      for (const [k, e] of Object.entries(role)) {
+        if (!e) {
+          const missing = Object.entries(core.BUNDLE_MARKERS).filter(([n]) => !role[n]).map(([n, m]) => `${n}(${m})`).join(', ');
+          throw new Error('无法定位 bundle: ' + missing + '（Codex 可能大版本更新了，需要更新补丁集）');
+        }
+        log('定位', k, '->', e.rel);
       }
-      log('定位', k, '->', e.rel);
     }
 
     // 2) 应用补丁
     const content = new Map();
     for (const e of Object.values(role)) content.set(e.rel, loc.text(e));
+    const original = chunked ? new Map(content) : null;
     const { failCount, results } = core.applyPatchSet(content, role);
     for (const r of results) {
       if (r.ok) log('OK  ', r.note);
       else log('FAIL', r.note, `: 期望 ${r.expect} 处，实际 ${r.actual} 处`);
     }
     if (failCount > 0) throw new Error(`${failCount} 个补丁未命中，Codex 版本可能不兼容，保留现有镜像`);
+    // 分块布局：没被改动的邻居文件不参与语法校验、也不重算 integrity
+    if (original) for (const [rel, s] of [...content]) if (original.get(rel) === s) content.delete(rel);
 
     // 3) 语法校验（失败时保留 patched-bundles 便于排查）
     const CHECK_DIR = path.join(MIRROR_ROOT, 'patched-bundles');
@@ -834,7 +844,8 @@ function doctorReport() {
       const loc = core.locateBundles(app.asarPath);
       try {
         const role = loc.role;
-        for (const [k, e] of Object.entries(role)) line('角色 ' + k, e ? e.rel + ' (' + e.size + 'B)' : '未定位 <== 补丁无法应用');
+        if (core.isChunkedRole(role)) line('布局', '分块（定位到 ' + Object.keys(role).length + ' 个含补丁锚点的文件）');
+        else for (const [k, e] of Object.entries(role)) line('角色 ' + k, e ? e.rel + ' (' + e.size + 'B)' : '未定位 <== 补丁无法应用');
         const content = new Map();
         for (const e of Object.values(role)) if (e) content.set(e.rel, loc.text(e));
         const { results } = core.applyPatchSet(content, role);

@@ -39,6 +39,13 @@ const ROOT = path.join(__dirname, '..');
 // 期望的补丁条数：从补丁集本身取，避免每加一条补丁就要改一遍 e2e 断言
 // （"失配=0"的严格性不变：total/ok 必须都等于这个数）。
 const PATCH_N = require(path.join(ROOT, 'lib', 'launcher-core.js')).PATCHES.length;
+// 分块布局（Codex 26.1029 起）有自己的补丁表；真实商店版是哪种布局就按哪种数，不写死
+function expectedPatchCountFor(asarPath) {
+  const core = require(path.join(ROOT, 'lib', 'launcher-core.js'));
+  const loc = core.locateBundles(asarPath);
+  try { return core.isChunkedRole(loc.role) ? core.PATCHES_CHUNKED.length : core.PATCHES.length; }
+  finally { fs.closeSync(loc.fd); }
+}
 // 沙箱根：子进程眼中的整个"用户目录"。名字带 PID：同一工作区可能同时跑多个沙箱测试（多主控/重跑），
 // 固定名字会互相 rmSync 掉对方的拷贝与临时文件（实测：并发的一次跑里 ChatGPT.exe 刚拷好就被清、
 // 启动器创建临时文件 ENOENT）；带 PID 后各跑各的，互不干扰
@@ -351,7 +358,8 @@ async function main() {
     ok(!!sel.appDir && nm(sel.appDir).includes('\\windowsapps\\'), '选中的是 WindowsApps 下的商店版（' + String(sel.appDir) + '）');
     ok(!!storePkg && sel.version === storePkg.version, '选中版本与商店 asar 一致（' + String(sel.version) + '，旧版样本 ' + OLD_VERSION + ' 应落选）');
     const pb = repB.patch || {};
-    ok(pb.total === PATCH_N && pb.ok === PATCH_N && pb.failCount === 0, '商店新版 ' + PATCH_N + '/' + PATCH_N + ' 命中（total=' + pb.total + ' ok=' + pb.ok + ' failCount=' + pb.failCount + '）');
+    const PATCH_N_B = expectedPatchCountFor(path.join(storeApp, 'resources', 'app.asar'));
+    ok(pb.total === PATCH_N_B && pb.ok === PATCH_N_B && pb.failCount === 0, '商店新版 ' + PATCH_N_B + '/' + PATCH_N_B + ' 命中（total=' + pb.total + ' ok=' + pb.ok + ' failCount=' + pb.failCount + '）');
     ok(pb.partial === false && Array.isArray(pb.skippedGroups) && pb.skippedGroups.length === 0, '完整解锁、无跳过组');
     ok(repB.dryRunOk === true, 'dryRunOk === true');
   }

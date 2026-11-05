@@ -135,8 +135,9 @@ node test/patch-test.js                       # 断言 15 处仍命中 + 语法�
 node codex-launcher-mac.js --dry-run          # 真机完整走一遍，不动现有镜像
 ```
 
-补丁集有实质变更时，把 `codex-launcher-mac.js` 里的 `PATCH_SET_VERSION`（当前 `mac-v1`）
+补丁集有实质变更时，把 `codex-launcher-mac.js` 里的 `PATCH_SET_VERSION`（当前 `mac-v2`）
 和 Windows 版的对应常量一起加一，触发重新构建。
+（`mac-v2` = 随共享核心适配 Codex 26.1029 的分块布局 + 26.1013 的 API Key 速度档修复；mac 版的真机行为仍未实测。）
 
 ## 7. 待办与已知限制
 

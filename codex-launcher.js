@@ -46,7 +46,7 @@ const MIRROR = MIRROR_ROOT + '/app';
 const STATE_FILE = MIRROR_ROOT + '/launcher-state.json';
 const LEGACY_STATE_FILE = path.join(__dirname, 'launcher-state.json'); // 旧版放在脚本目录
 const LOCK_FILE = MIRROR_ROOT + '/launcher.lock'; // 单实例锁
-const PATCH_SET_VERSION = 'v15'; // 补丁集版本：变更会强制重建（v15 = 适配 Codex 26.1013：16 条 webview 补丁 + net 补丁）
+const PATCH_SET_VERSION = 'v16'; // 补丁集版本：变更会强制重建（v16 = 适配 26.1029 分块布局；v15.1 = 修复 26.1013 API Key 模式速度档被过滤）
 // 补丁集内容哈希：版本号相同但补丁代码被修过时，失败记录不再挡住重试（见 runOnce 的 knownBad）
 const PATCH_HASH = (() => {
   try {
@@ -1772,17 +1772,25 @@ function rebuild(inst, { dryRun = false } = {}) {
   let jsonBuf; // 新 asar 的 header JSON：owl 校验的就是它的 SHA256
   let tmpAsar = null, outBytes = 0;
   try {
-    for (const [k, e] of Object.entries(role)) {
-      if (!e) {
-        const missing = Object.entries(core.BUNDLE_MARKERS).filter(([n]) => !role[n]).map(([n, m]) => `${n}(${m})`).join(', ');
-        throw new Error('无法定位 bundle: ' + missing);
+    // 分块布局（Codex 26.1029 起）：补丁锚点分散在 webview/assets/async 的上百个分块里，role 是"含锚点的文件"的集合，
+    // 逐个打印没有意义；平铺布局（26.1013 及以前）仍是 initial/shared/primary 三个角色
+    const chunked = core.isChunkedRole(role);
+    if (chunked) {
+      log('分块布局：定位到 ' + Object.keys(role).length + ' 个含补丁锚点的文件');
+    } else {
+      for (const [k, e] of Object.entries(role)) {
+        if (!e) {
+          const missing = Object.entries(core.BUNDLE_MARKERS).filter(([n]) => !role[n]).map(([n, m]) => `${n}(${m})`).join(', ');
+          throw new Error('无法定位 bundle: ' + missing);
+        }
+        log('定位', k, '->', e.rel);
       }
-      log('定位', k, '->', e.rel);
     }
 
     // 3) 应用补丁（按组原子；allowPartial：失配组整组跳过、其余组全部命中才部分解锁）
     const content = new Map();
     for (const e of Object.values(role)) content.set(e.rel, loc.text(e));
+    const original = chunked ? new Map(content) : null; // 分块布局只把"真被改动的文件"写回 asar
     const r = core.applyPatchSet(content, role, { allowPartial: true });
     const results = r.results;
     const skippedGroups = r.skippedGroups || [];
@@ -1839,6 +1847,10 @@ function rebuild(inst, { dryRun = false } = {}) {
     } else {
       log('警告: 该版本找不到 app-server 启动参数代码，401/Ultrafast 修复不可用（webview 解锁不受影响）');
     }
+
+    // 分块布局：定位阶段读进来的文件里只有一部分真被补丁改动（其余只是含 needle 的邻居），
+    // 没改的不参与语法校验，也不重算 integrity（asar 里按原字节搬运）；net 补丁的主进程文件不在 original 里，必然保留
+    if (original) for (const [rel, s] of [...content]) if (original.get(rel) === s) content.delete(rel);
 
     // 语法校验（失败时保留 patched-bundles 便于排查，通过后删掉）——"实际要写入的内容"过 node --check 才算数
     // core.runCaptured 的输出临时文件在 os.tmpdir() 下，且不会创建该目录；TEMP 被清掉时先兜底建好

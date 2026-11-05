@@ -34,6 +34,9 @@ jobs:
           node test/install-discovery-test.js
           node test/net-override-test.js
           node test/find-node-test.js
+          node test/syntax-check-test.js
+          node test/speed-access-test.js
+          node test/chunked-engine-test.js
       - name: 打 Windows zip 并核验
         shell: bash
         run: |
