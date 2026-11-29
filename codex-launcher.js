@@ -46,7 +46,7 @@ const MIRROR = MIRROR_ROOT + '/app';
 const STATE_FILE = MIRROR_ROOT + '/launcher-state.json';
 const LEGACY_STATE_FILE = path.join(__dirname, 'launcher-state.json'); // 旧版放在脚本目录
 const LOCK_FILE = MIRROR_ROOT + '/launcher.lock'; // 单实例锁
-const PATCH_SET_VERSION = 'v16'; // 补丁集版本：变更会强制重建（v16 = 适配 26.1029 分块布局；v15.1 = 修复 26.1013 API Key 模式速度档被过滤）
+const PATCH_SET_VERSION = 'v16.2'; // 补丁集版本：变更会强制重建（v16.2 = 适配 26.1120 速度档定位）
 // 补丁集内容哈希：版本号相同但补丁代码被修过时，失败记录不再挡住重试（见 runOnce 的 knownBad）
 const PATCH_HASH = (() => {
   try {

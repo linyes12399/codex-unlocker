@@ -105,8 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V="${GITHUB_REF_NAME#v}"
           gh release create "$GITHUB_REF_NAME" out/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "v$V" \
-            --notes "自动构建（适配 Codex 26.1013）。下载见下方 Assets：Windows 推荐单文件 \`CodexUnlocker-$V.exe\`（无需 Node.js，另有 \`CodexUnlocker-latest.exe\` 稳定链接）；macOS 用 \`CodexLauncher-macOS-$V.dmg\`。前提是已安装官方 Codex。Windows exe 未签名，SmartScreen 选『更多信息 → 仍要运行』。详细说明见 README。"
+            --title "$GITHUB_REF_NAME" \
+            --notes "本版改动及官方版与解锁版的切换方法见 README。Windows 单文件版为 \`CodexUnlocker-${GITHUB_REF_NAME}.exe\`，macOS 磁盘映像为 \`CodexLauncher-macOS-${GITHUB_REF_NAME}.dmg\`。运行前请先安装官方 Codex。"

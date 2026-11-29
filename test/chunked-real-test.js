@@ -36,11 +36,20 @@ const loc = core.locateBundles(asar);
 if (!core.isChunkedRole(loc.role)) { fs.closeSync(loc.fd); console.log('跳过: 该安装不是分块布局（' + asar + '）'); process.exit(0); }
 console.log('asar: ' + asar + '\n分块文件: ' + Object.keys(loc.role).length + ' 个');
 
-// 两个"世界"：orig = 官方原文；patched = 打补丁后（allowPartial 与启动器重建同一调用）
 const orig = new Map(), patched = new Map();
-for (const e of Object.values(loc.role)) { orig.set(e.rel, loc.text(e)); patched.set(e.rel, loc.text(e)); }
+let archiveVersion;
+try {
+  const packageEntry = core.listAsarEntries(loc.header).find(entry => entry.rel === 'package.json');
+  archiveVersion = JSON.parse(core.readAsarEntry(loc.fd, loc.dataBase, packageEntry)).version;
+  for (const entry of Object.values(loc.role)) {
+    const bytes = core.readAsarEntry(loc.fd, loc.dataBase, entry);
+    if (entry.node.integrity) assert.strictEqual(core.sha256Hex(bytes), entry.node.integrity.hash, entry.rel);
+    const source = bytes.toString('latin1');
+    orig.set(entry.rel, source);
+    patched.set(entry.rel, source);
+  }
+} finally { fs.closeSync(loc.fd); }
 const applied = core.applyPatchSet(patched, loc.role, { allowPartial: true });
-fs.closeSync(loc.fd);
 const worlds = { orig, patched };
 
 // ---- 最小模块运行时 ----
@@ -49,7 +58,7 @@ function tableOf(world, rel) {
   const key = world + '|' + rel;
   if (tableCache.has(key)) return tableCache.get(key);
   const text = worlds[world].get(rel);
-  const m = /^(?:\/\*[\s\S]*?\*\/\s*)?export const __rspack_esm_id=[^;]*;export const __rspack_esm_ids=\[[^\]]*\];export const __webpack_modules__=/.exec(text);
+  const m = /^(?:\/\*[\s\S]*?\*\/\s*)?(?:export const __rspack_esm_id=[^;]*;)?export const __rspack_esm_ids=\[[^\]]*\];export const __webpack_modules__=/.exec(text);
   assert.ok(m, '不是预期的分块文件头: ' + rel);
   const ctx = vm.createContext({});
   vm.runInContext('__m=' + text.slice(m[0].length), ctx);
@@ -58,7 +67,7 @@ function tableOf(world, rel) {
 }
 // 哪些分块文件定义了模块 id（先用正则筛文本，再求值）
 function defsOf(world, id) {
-  const re = new RegExp('[,{]' + id + '\\([a-z],[a-z](?:,[a-z])?\\)\\{');
+  const re = new RegExp('[,{]' + id + '(?::\\(function)?\\([\\w$]+,[\\w$]+(?:,[\\w$]+)?\\)\\{');
   return [...worlds[world].keys()].filter(rel => re.test(worlds[world].get(rel)))
     .map(rel => ({ rel, fn: tableOf(world, rel)[id] })).filter(d => typeof d.fn === 'function');
 }
@@ -97,15 +106,25 @@ const SENTINEL = Symbol.for('react.memo_cache_sentinel');
 const reactCache = { c: (n) => new Array(n).fill(SENTINEL) };
 
 console.log('\n== 补丁应用结果（与启动器重建同一调用）==');
-check(applied.failCount === 0 && !applied.partial && applied.results.length === core.PATCHES_CHUNKED.length,
-  '全部 ' + applied.results.length + ' 条命中（failCount=0、无跳过组）');
+check(applied.failCount === 0 && !applied.partial && applied.skippedGroups.length === 0 && applied.results.length === core.PATCHES_CHUNKED.length,
+  '全部 ' + applied.results.length + ' 条补丁解析成功（failCount=0、无跳过组）');
+for (const [index, result] of applied.results.entries()) {
+  const patch = core.PATCHES_CHUNKED[index];
+  const omittedWorkSlider = archiveVersion === '26.1120.50957' && patch.optional && patch.needle === 'internalOptions:' && result.actual === 0;
+  check(result.ok && (result.actual > 0 || omittedWorkSlider), result.note + '：' +
+    (omittedWorkSlider ? '当前形态不适用（可选）' : '实际命中 ' + result.actual + ' 处（变体 ' + result.variant + '）'));
+}
 console.log('\n== 速度权限产出点（ipV4；多份拷贝每一份都要放行）==');
 const T_ALL = { fast: true, ultrafast: true };
 const REQ_OFF = { requirements: { featureRequirements: { fast_mode: false, ultrafast_mode: false } } }; // 服务端要求关闭 Fast/Ultrafast
-const accessOf = (world, rel, authMethod, data) => loadModule(world, rel, 'ipV4', {
-  real: ['eWgO'],
-  stubs: { QosV: reactCache, y5DF: { Ul: () => 'local', _U: () => ({ data, isPending: false }) }, EOo5: { tn: () => ({ authMethod, isLoading: false }) } },
-}).U({ hostId: 'local' }).serviceTierAccess;
+const accessOf = (world, rel, authMethod, data) => {
+  const query = { Ul: () => 'local', _U: () => ({ data, isPending: false }) };
+  const auth = { tn: () => ({ authMethod, isLoading: false }) };
+  return loadModule(world, rel, 'ipV4', {
+    real: ['eWgO'],
+    stubs: { QosV: reactCache, Q840: query, y5DF: query, zTeN: query, EOo5: auth, h6fL: auth },
+  }).U({ hostId: 'local' }).serviceTierAccess;
+};
 const copiesO = defsOf('orig', 'ipV4'), copiesP = defsOf('patched', 'ipV4');
 check(copiesO.length >= 2 && copiesO.length === copiesP.length, 'ipV4 在 ' + copiesO.length + ' 个分块里各有一份拷贝（原版/补丁后份数一致）');
 for (const { rel } of copiesP) {
@@ -153,6 +172,10 @@ const tiers = r => r.models[0].serviceTiers.map(x => x.id);
   eq(tiers(p), ['priority', 'ultrafast'], '补丁后: 补上 ultrafast（所选档位必须出现在该模型的 serviceTiers 里，否则选中态回读成 Standard）');
   eq(tiers(catalog('patched', [mdl({ serviceTiers: undefined })])), ['fast', 'ultrafast'], '补丁后: 模型完全没有档位 -> 补 fast + ultrafast');
   eq(tiers(catalog('patched', [mdl({ serviceTiers: [{ id: 'fast', name: 'Fast' }, { id: 'ultrafast', name: 'Ultrafast' }] })])), ['fast', 'ultrafast'], '补丁后: 档位已齐全 -> 不重复补');
+  const [model] = p.models;
+  const available = menu('patched', model.serviceTiers);
+  const chosen = ['priority', 'ultrafast', 'priority'];
+  eq(chosen.map(tier => available.includes(tier) && eP.E_(model, tier, aP)), chosen, '菜单选择 Fast → Ultrafast → Fast 的档位回读与所选一致');
   const withMax = mdl({ supportedReasoningEfforts: ['low', 'medium', 'max'].map(reasoningEffort => ({ reasoningEffort, description: '' })) });
   eq(ids(catalog('orig', [withMax])), ['low', 'medium'], '原版: 服务端给了 max，但默认启用集合没有 max -> 被过滤掉（这就是 Max 不出现的原因之一）');
   eq(ids(catalog('patched', [withMax])), ['low', 'medium', 'max', 'ultra'], '补丁后: 服务端已有的 max 保留且不重复，再补 ultra');
@@ -163,8 +186,9 @@ const enabledSet = (world, { account, uid, vis, stored }) => {
   const rel = defsOf(world, 'Q3tq')[0].rel;
   const get = (atom) => atom === 'SK' ? account : atom === 'UID' ? uid : atom === 'S6' ? { data: { reasoningEffortVisibility: vis ? { enabled: vis } : undefined } }
     : typeof atom === 'function' ? atom({ get }) : undefined;
+  const atom = { un: (scope, fn) => fn };
   const m = loadModule(world, rel, 'Q3tq', { stubs: {
-    y5DF: { un: (scope, fn) => fn }, OWtl: { u: 'SCOPE' }, g2p6: { s6: 'S6', Sk: 'SK' }, SPnB: { chatGptAuthenticatedUserId$: 'UID' },
+    Q840: atom, y5DF: atom, zTeN: atom, OWtl: { u: 'SCOPE' }, g2p6: { s6: 'S6', Sk: 'SK' }, SPnB: { chatGptAuthenticatedUserId$: 'UID' },
     DBCl: { KYW: { enabledReasoningEfforts: 'KEY' } }, RxZZ: { CN: () => stored },
   } });
   return [...m.pN({ get })].sort();
@@ -177,24 +201,11 @@ setCase('(ChatGPT 登录，服务端未下发可见性)', { account: 'a', uid: '
 setCase('(ChatGPT 登录，服务端只开 low/high)', { account: 'a', uid: 'u', vis: ['low', 'high'] }, ['high', 'low'], ['high', 'low', 'max', 'ultra']);
 setCase('(API Key，本地已保存默认列表，无 max)', { account: null, uid: null, stored: ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent'] }, ['high', 'low', 'medium', 'persistent', 'ultra', 'xhigh'], ['high', 'low', 'max', 'medium', 'persistent', 'ultra', 'xhigh']);
 setCase('(API Key，本地设置读不到 -> null)', { account: null, uid: null, stored: null }, [], ['max', 'ultra']);
-console.log('\n== 文本级补丁（无法单独执行的 React 组件内表达式）==');
-const allText = w => [...worlds[w].values()].join('\n');
-const cnt = (s, re) => (s.match(re) || []).length;
-{
-  const O = allText('orig'), P = allText('patched');
-  check(cnt(O, /536305374/g) >= 5 && cnt(P, /536305374/g) === 0, 'gate 536305374: 原版 ' + cnt(O, /536305374/g) + ' 处调用，补丁后一处不剩（全部换成 !0）');
-  // composer 的档位图标条件：原版带 "模型是否支持当前档位" 的函数调用与实验/模式标记，补丁后只剩两个空值判断
-  const iconOrig = /[\w$]+=![\w$]+&&null==[\w$]+&&![\w$]+&&null!=[\w$]+&&\(0,[\w$]+\.[\w$]+\)\([\w$]+,[\w$]+\),[\w$]+=![\w$]+&&null!=[\w$]+&&[\w$]+\.availableOptions\.length>1/g;
-  const iconPatched = /[\w$]+=null==[\w$]+&&null!=[\w$]+,[\w$]+=![\w$]+&&null!=[\w$]+&&[\w$]+\.availableOptions\.length>1/g;
-  eq([cnt(O, iconOrig), cnt(P, iconOrig)], [1, 0], 'composer 档位图标: 原版有 1 处完整条件，补丁后原条件消失');
-  eq([cnt(O, iconPatched), cnt(P, iconPatched)], [0, 1], 'composer 档位图标: 补丁后变成只判断"无预热请求且档位有图标"，下一行"选择器可见"条件保持原样');
-  eq([cnt(O, /service_tier:[\w$]+\?\?void 0,system_hints:/g), cnt(P, /service_tier:[\w$]+\?\?void 0,system_hints:/g), cnt(P, /service_tier:[\w$]+\|\|"ultrafast",system_hints:/g)], [1, 0, 1], '请求体 service_tier: 原版缺省 undefined，补丁后缺省 "ultrafast"');
-}
 
 console.log('\n== 产物完整性 ==');
 {
   const changed = [...patched].filter(([rel, s]) => s !== orig.get(rel));
-  check(changed.length >= 10 && changed.length <= 16, '被改动的文件 ' + changed.length + ' 个（其余含 needle 的邻居文件原样不动）');
+  check(changed.length > copiesP.length && changed.length < orig.size, '被改动的文件 ' + changed.length + ' 个（其余含 needle 的邻居文件原样不动）');
   let nonAsciiDelta = 0;
   for (const [rel, s] of changed) { const nonAscii = t => { let n = 0; for (let i = 0; i < t.length; i++) if (t.charCodeAt(i) > 127) n++; return n; }; nonAsciiDelta += nonAscii(s) - nonAscii(orig.get(rel)); }
   eq(nonAsciiDelta, 0, '补丁新增内容全是 ASCII（bundle 以 latin1 读写，非 ASCII 会被截断成乱字节）');

@@ -7,6 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const core = require('../lib/launcher-core.js');
 
 let checks = 0;
@@ -230,6 +231,95 @@ try {
     const flat = core.applyPatchSet(new Map(), { initial: null, shared: null, primary: null }, { allowPartial: true });
     check(flat.results.length === core.PATCHES.length, '普通 role（无分块标记）仍走平铺引擎：results 条数 === PATCHES.length');
     eq(flat.failCount, core.PATCHES.filter(p => !p.optional).length, '平铺引擎：定位不到 bundle 时，非 optional 的补丁全部失配');
+  }
+  console.log('== 26.1106 结构变化：图标条件 / 速度权限 / 网页档位表 ==');
+  const iconPatch = SAVED.find(p => p.note === 'Fast: 档位图标显示条件放宽');
+  for (const [name, following] of [
+    ['后接可见性判断', ',next=!disabled&&null!=icon&&options.availableOptions.length>1'],
+    ['后接 hook 调用', ',next=(0,hooks.value)(scope,key)'],
+    ['后接新声明', ';let next=(0,hooks.value)(scope,key)'],
+  ]) {
+    const src = 'const hint="Tooltip for the intelligence selector in the composer",model={accepts:()=>false},hooks={value:()=>37},scope="local",key="picker",options={availableOptions:[1,2]};'
+      + 'function draw(busy,request,disabled,icon){let show=!busy&&null==request&&!disabled&&null!=icon&&(0,model.accepts)(scope,key)'
+      + following + ';return[show,next]}';
+    const m = new Map([['icon', src]]), r = apply([iconPatch], m, { allowPartial: true });
+    eq([r.failCount, r.results[0].actual], [0, 1], name + '：图标条件命中一次');
+    const before = vm.runInNewContext(src + ';draw'), after = vm.runInNewContext(m.get('icon') + ';draw');
+    eq([before(true, null, true, 'bolt')[0], after(true, null, true, 'bolt')[0]], [false, true], name + '：有图标且无预热请求时显示图标');
+    eq([after(false, {}, false, 'bolt')[0], after(false, null, false, null)[0]], [false, false], name + '：有预热请求或无图标时仍隐藏');
+    eq(after(false, null, false, 'bolt')[1], before(false, null, false, 'bolt')[1], name + '：后继声明行为保持不变');
+  }
+  {
+    const menuPatch = SAVED.find(patch => patch.note === '速度档菜单: 注入 Ultrafast（保留 Fast 兜底）');
+    const menuSource = 'const caption={id:"serviceTier.fast.label",defaultMessage:"Fast"},standard={value:null},tiers={normalize:(id,name)=>id==="priority"?"fast":id};'
+      + 'function menu(e,t){return[standard,...(t??[]).map(e=>{let t=(0,tiers.normalize)(e.id,e.name);return{value:e.id,icon:t}})]}';
+    const iconSource = 'const label={id:"composer.intelligenceDropdown.tooltip",defaultMessage:"Select model"},model={accepts:()=>false},picker={open:()=>23};'
+      + 'function draw(busy,request,disabled,icon){let show=!busy&&null==request&&!disabled&&null!=icon&&(0,model.accepts)(null,null),next=(0,picker.open)();return[show,next]}';
+    const neighborSource = 'const help={id:"composer.intelligenceDropdown.tooltip",defaultMessage:"Select model"};';
+    const menuFile = 'webview/assets/async/speed-menu.js', iconFile = 'webview/assets/async/speed-icon.js', neighborFile = 'webview/assets/async/other-picker.js';
+    withPatches([menuPatch, iconPatch], () => {
+      const loc = locate({ [menuFile]: menuSource, [iconFile]: iconSource, [neighborFile]: neighborSource }, 'speed-message-ids');
+      try {
+        eq(loc.layout, 'chunked', '无说明文字时，仍能通过消息 ID 找到速度菜单和图标');
+        const content = contentOf(loc);
+        const result = core.applyPatchSet(content, loc.role, { allowPartial: true });
+        eq(result.skippedGroups, [], '26.1120：速度菜单和图标都命中，速度组不回退');
+        const menu = vm.runInNewContext(content.get(menuFile) + ';menu');
+        eq(Array.from(menu('test'), option => option.value), [null, 'fast', 'ultrafast'], '无来源档位时显示 Standard / Fast / Ultrafast');
+        eq(Array.from(menu('test', [{ id: 'priority', name: 'Fast' }, { id: 'ultrafast', name: 'Ultrafast' }]), option => option.value),
+          [null, 'priority', 'ultrafast'], '保留来源档位及标识，Ultrafast 不重复');
+        const draw = vm.runInNewContext(content.get(iconFile) + ';draw');
+        eq(Array.from(draw(true, null, true, 'bolt')), [true, 23], '已选速度档显示闪电且后继声明保持原行为');
+        eq([draw(false, {}, false, 'bolt')[0], draw(false, null, false, null)[0]], [false, false], '有预热请求或无图标时仍隐藏');
+        eq(content.get(neighborFile), neighborSource, '只含相同消息 ID 的邻近模块保持原样');
+      } finally { fs.closeSync(loc.fd); }
+    });
+  }
+  const accessPatch = SAVED.find(p => p.note === 'Fast/Ultrafast: 速度权限计算函数放行');
+  const accessBody = 'let requirements=config.requirements?.featureRequirements,fast=requirements?.fast_mode!==!1;return{fast:fast,ultrafast:"supportsIndependentSpeedModes"in config&&!0===config.supportsIndependentSpeedModes?requirements?.ultrafast_mode!==!1:fast&&requirements?.ultrafast_mode!==!1}';
+  for (const [name, src, expr] of [
+    ['独立函数', 'function access(config){' + accessBody + '}', 'access'],
+    ['导出对象函数', 'const api={W6:function(config){' + accessBody + '}};', 'api.W6'],
+  ]) {
+    const m = new Map([['access', src]]), r = apply([accessPatch], m, { allowPartial: true });
+    eq([r.failCount, r.results[0].actual], [0, 1], name + '：速度权限函数命中一次');
+    const before = vm.runInNewContext(src + ';' + expr), after = vm.runInNewContext(m.get('access') + ';' + expr);
+    const input = { requirements: { featureRequirements: { fast_mode: false, ultrafast_mode: false } }, supportsIndependentSpeedModes: true };
+    eq(JSON.parse(JSON.stringify(before(input))), { fast: false, ultrafast: false }, name + '：原版服从关闭条件');
+    eq(JSON.parse(JSON.stringify(after(input))), { fast: true, ultrafast: true }, name + '：补丁后两档都可用');
+  }
+  const tablePatch = SAVED.find(p => p.note === '滑块解析器: 每个模型 speed 档补齐 Fast/Ultrafast');
+  const tableHead = 'function parse(config){let table=config.tiers,alpha=config.internal_groups,extras=["chat"],categories=["a","b"],hidden=[];';
+  for (const [name, result, variant] of [
+    ['直接返回 alpha 配置', 'return{serviceTiersByModelSlug:table,alphaModelSlugs:config.internal_groups,marker:"keep"}', 0],
+    ['返回局部 alpha 变量', 'return{serviceTiersByModelSlug:table,alphaModelSlugs:alpha,...extras.length>0?{chatAlphaOptions:extras}:{},categories:categories.concat().reverse(),...hidden.length>0?{disabledVersionSlugs:hidden}:{},modelConfigBySlug:Object.fromEntries(config.models.flatMap(model=>model==null?[]:[[model.slug,{title:model.title}]])),marker:"keep"}', 1],
+  ]) {
+    const src = tableHead + result + '}', m = new Map([['table', src]]);
+    const r = apply([tablePatch], m, { allowPartial: true });
+    eq([r.failCount, r.results[0].actual, r.results[0].variant], [0, 1, variant], name + '：档位表命中一次，optional 不得静默跳过');
+    const input = {
+      internal_groups: ['alpha'], models: [null, { slug: 'legacy' }, { slug: 'fresh' }, { slug: 'ready' }, { slug: 'empty' }],
+      tiers: { legacy: [{ id: 'priority', name: 'Server Fast', description: 'keep' }], ready: [{ id: 'fast', name: 'Fast' }, { id: 'ultrafast', name: 'Ultrafast' }], empty: [] },
+    };
+    const before = vm.runInNewContext(src + ';parse')(JSON.parse(JSON.stringify(input)));
+    const after = vm.runInNewContext(m.get('table') + ';parse')(JSON.parse(JSON.stringify(input)));
+    const output = JSON.parse(JSON.stringify(after));
+    eq(Object.fromEntries(Object.entries(output.serviceTiersByModelSlug).map(([slug, tiers]) => [slug, tiers.map(t => t.id)])),
+      { legacy: ['priority', 'fast', 'ultrafast'], ready: ['fast', 'ultrafast'], empty: ['fast', 'ultrafast'], fresh: ['fast', 'ultrafast'] }, name + '：跳过 null 模型、补齐缺失档位且不重复');
+    eq(output.serviceTiersByModelSlug.legacy[0], input.tiers.legacy[0], name + '：服务端原档位内容保留');
+    const { serviceTiersByModelSlug: ignoredBefore, ...restBefore } = JSON.parse(JSON.stringify(before));
+    const { serviceTiersByModelSlug: ignoredAfter, ...restAfter } = output;
+    eq(restAfter, restBefore, name + '：alpha、分类与模型配置保持不变');
+    check(/^[\x00-\x7f]*$/.test(m.get('table')), name + '：注入内容全部为 ASCII');
+    const once = m.get('table'), again = apply([tablePatch], m, { allowPartial: true });
+    eq(JSON.parse(JSON.stringify(vm.runInNewContext(m.get('table') + ';parse')(JSON.parse(JSON.stringify(input))))), output, name + '：二次应用不重复档位');
+    eq([again.results[0].actual, m.get('table')], [0, once], name + '：二次应用不重复注入');
+  }
+  {
+    const src = tableHead + 'return{serviceTiersByModelSlug:table,alphaModelSlugs:alpha}}'
+      + 'function other(config){return{modelConfigBySlug:Object.fromEntries(config.models.flatMap(model=>[[model.slug,model]]))}}';
+    const m = new Map([['table', src]]), r = apply([tablePatch], m, { allowPartial: true });
+    eq([r.results[0].actual, m.get('table')], [0, src], '档位表变体不得跨越返回对象去借用另一个函数的 models');
   }
   console.log('== net 补丁：旧写法（反引号）与新写法（Yoda + 双引号）==');
   // 合成的主进程片段（只保留结构，不含官方代码）：参数常量 + 由环境变量生成 -c 覆盖 + app-server 参数函数

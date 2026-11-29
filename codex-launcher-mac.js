@@ -28,7 +28,7 @@ const MIRROR_APP = path.join(MIRROR_ROOT, 'Codex.app');
 const STAGING_ROOT = path.join(MIRROR_ROOT, '.staging');
 const STAGING_APP = path.join(STAGING_ROOT, 'Codex.app');
 const STATE_FILE = path.join(MIRROR_ROOT, 'launcher-state.json');
-const PATCH_SET_VERSION = 'mac-v2'; // 补丁集版本：变更会强制重建（mac-v2 = 适配 26.1029 分块布局 + 26.1013 API Key 速度档修复）
+const PATCH_SET_VERSION = 'mac-v4'; // 补丁集版本：变更会强制重建（mac-v4 = 随共享核心适配 26.1120 速度档定位）
 const RES_LINK = (process.env.CODEX_ELECTRON_RESOURCES_PATH || '').trim();
 const CODEX_CONFIG = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'config.toml');
 const ULTRAFAST_TIER = { id: 'ultrafast', name: 'Ultrafast', description: '2x speed, increased usage' };
